@@ -1,0 +1,460 @@
+openapi: 3.0.3
+info:
+  title: BookStore API
+  version: 0.1.0
+  description: Concept-contract voor de BookStore showcase. Zie TOD.md voor ontwerpbeslissingen.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+  - name: catalog
+  - name: cart
+  - name: orders
+  - name: admin
+paths:
+  /api/auth/register:
+    post:
+      tags: [auth]
+      summary: Registreren (US-001, BR-008, BR-009)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201': { description: Account aangemaakt, content: { application/json: { schema: { $ref: '#/components/schemas/UserResponse' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409': { description: E-mailadres bestaat al (EMAIL_TAKEN), content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Inloggen (US-008)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200': { description: Tokens, content: { application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+  /api/auth/refresh:
+    post:
+      tags: [auth]
+      summary: Access token vernieuwen
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200': { description: Nieuwe tokens, content: { application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      summary: Refresh token intrekken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '204': { description: Uitgelogd }
+  /api/books:
+    get:
+      tags: [catalog]
+      summary: Boeken zoeken (US-002)
+      security: []
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Titel, auteur of ISBN }
+        - { name: categoryId, in: query, schema: { type: integer, format: int64 } }
+        - { name: minPrice, in: query, schema: { type: number } }
+        - { name: maxPrice, in: query, schema: { type: number } }
+        - { name: page, in: query, schema: { type: integer, default: 0 } }
+        - { name: size, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+        - { name: includeArchived, in: query, schema: { type: boolean, default: false }, description: Alleen voor rol ADMIN (BR-011) }
+      responses:
+        '200': { description: Pagina met boeken, content: { application/json: { schema: { $ref: '#/components/schemas/BookPage' } } } }
+    post:
+      tags: [admin]
+      summary: Boek toevoegen (US-006, rol ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookRequest' }
+      responses:
+        '201': { description: Aangemaakt, content: { application/json: { schema: { $ref: '#/components/schemas/Book' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/books/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+    get:
+      tags: [catalog]
+      summary: Boekdetail
+      security: []
+      responses:
+        '200': { description: Boek, content: { application/json: { schema: { $ref: '#/components/schemas/Book' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [admin]
+      summary: Boek bijwerken (rol ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookRequest' }
+      responses:
+        '200': { description: Bijgewerkt, content: { application/json: { schema: { $ref: '#/components/schemas/Book' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [admin]
+      summary: Boek archiveren (soft delete, BR-011, rol ADMIN)
+      responses:
+        '204': { description: Gearchiveerd }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/categories:
+    get:
+      tags: [catalog]
+      summary: Categorielijst
+      security: []
+      responses:
+        '200': { description: Categorieen, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Category' } } } } }
+  /api/cart:
+    get:
+      tags: [cart]
+      summary: Winkelwagen ophalen (rol CUSTOMER)
+      responses:
+        '200': { description: Winkelwagen, content: { application/json: { schema: { $ref: '#/components/schemas/Cart' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/cart/items:
+    post:
+      tags: [cart]
+      summary: Artikel toevoegen (BR-006)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CartItemRequest' }
+      responses:
+        '200': { description: Bijgewerkte winkelwagen, content: { application/json: { schema: { $ref: '#/components/schemas/Cart' } } } }
+        '409': { description: Maximaal 10 per boek (QUANTITY_LIMIT_EXCEEDED), content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /api/cart/items/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+    patch:
+      tags: [cart]
+      summary: Aantal wijzigen
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity]
+              properties:
+                quantity: { type: integer, minimum: 1, maximum: 10 }
+      responses:
+        '200': { description: Bijgewerkte winkelwagen, content: { application/json: { schema: { $ref: '#/components/schemas/Cart' } } } }
+        '409': { description: QUANTITY_LIMIT_EXCEEDED, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    delete:
+      tags: [cart]
+      summary: Artikel verwijderen
+      responses:
+        '200': { description: Bijgewerkte winkelwagen, content: { application/json: { schema: { $ref: '#/components/schemas/Cart' } } } }
+  /api/cart/merge:
+    post:
+      tags: [cart]
+      summary: Bezoekerswagen samenvoegen na inloggen (BR-010)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: '#/components/schemas/CartItemRequest' }
+      responses:
+        '200': { description: Samengevoegde winkelwagen, content: { application/json: { schema: { $ref: '#/components/schemas/Cart' } } } }
+  /api/discount-codes/validate:
+    post:
+      tags: [cart]
+      summary: Kortingscode controleren (US-007, BR-002)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200': { description: Geldige code, content: { application/json: { schema: { type: object, properties: { code: { type: string }, percentage: { type: integer } } } } } }
+        '422': { description: DISCOUNT_INVALID, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /api/addresses:
+    get:
+      tags: [orders]
+      summary: Opgeslagen adressen
+      responses:
+        '200': { description: Adressen, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Address' } } } } }
+  /api/orders:
+    post:
+      tags: [orders]
+      summary: Bestelling plaatsen (US-004; BR-001, 002, 004, 005, 007)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderRequest' }
+      responses:
+        '201': { description: Bestelling geplaatst, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: STOCK_INSUFFICIENT, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '422': { description: DISCOUNT_INVALID, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    get:
+      tags: [orders]
+      summary: Mijn bestellingen (US-009)
+      parameters:
+        - { name: page, in: query, schema: { type: integer, default: 0 } }
+        - { name: size, in: query, schema: { type: integer, default: 20 } }
+      responses:
+        '200': { description: Bestellingen, content: { application/json: { schema: { $ref: '#/components/schemas/OrderPage' } } } }
+  /api/orders/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+    get:
+      tags: [orders]
+      summary: Besteldetail (alleen eigen)
+      responses:
+        '200': { description: Bestelling, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/orders/{id}/cancel:
+    post:
+      tags: [orders]
+      summary: Bestelling annuleren (US-005, BR-003)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200': { description: Geannuleerd, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: CANCELLATION_NOT_ALLOWED, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /api/admin/orders:
+    get:
+      tags: [admin]
+      summary: Alle bestellingen (US-010, rol ADMIN)
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/OrderStatus' } }
+        - { name: page, in: query, schema: { type: integer, default: 0 } }
+        - { name: size, in: query, schema: { type: integer, default: 20 } }
+      responses:
+        '200': { description: Bestellingen, content: { application/json: { schema: { $ref: '#/components/schemas/OrderPage' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/orders/{id}/status:
+    patch:
+      tags: [admin]
+      summary: Status op SHIPPED zetten (rol ADMIN)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [SHIPPED] }
+      responses:
+        '200': { description: Bijgewerkt, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Statusovergang niet toegestaan, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /api/recommendations:
+    get:
+      tags: [orders]
+      summary: Boekaanbevelingen (US-011, fase 6)
+      responses:
+        '200':
+          description: Aanbevelingen met uitleg
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    book: { $ref: '#/components/schemas/Book' }
+                    reason: { type: string }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    ValidationError: { description: VALIDATION_ERROR, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    Unauthenticated: { description: UNAUTHENTICATED, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    Forbidden: { description: FORBIDDEN, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    NotFound: { description: NOT_FOUND, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  schemas:
+    Problem:
+      type: object
+      required: [status, code, title]
+      properties:
+        status: { type: integer }
+        code: { type: string, example: STOCK_INSUFFICIENT }
+        title: { type: string }
+        detail: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+    RegisterRequest:
+      type: object
+      required: [firstName, lastName, email, password]
+      properties:
+        firstName: { type: string, maxLength: 50 }
+        lastName: { type: string, maxLength: 50 }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, description: Minimaal 8 tekens en 1 cijfer }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+    TokenResponse:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        expiresIn: { type: integer, example: 3600 }
+        role: { type: string, enum: [CUSTOMER, ADMIN] }
+    UserResponse:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        firstName: { type: string }
+        lastName: { type: string }
+        email: { type: string }
+        role: { type: string, enum: [CUSTOMER, ADMIN] }
+    Category:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        slug: { type: string }
+    Book:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        isbn: { type: string }
+        title: { type: string }
+        author: { type: string }
+        description: { type: string }
+        price: { type: number, example: 14.95 }
+        stock: { type: integer }
+        category: { $ref: '#/components/schemas/Category' }
+    BookRequest:
+      type: object
+      required: [isbn, title, author, price, stock, categoryId]
+      properties:
+        isbn: { type: string, minLength: 13, maxLength: 13 }
+        title: { type: string, maxLength: 200 }
+        author: { type: string, maxLength: 200 }
+        description: { type: string }
+        price: { type: number, exclusiveMinimum: true, minimum: 0 }
+        stock: { type: integer, minimum: 0 }
+        categoryId: { type: integer, format: int64 }
+    BookPage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/Book' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }
+    CartItemRequest:
+      type: object
+      required: [bookId, quantity]
+      properties:
+        bookId: { type: integer, format: int64 }
+        quantity: { type: integer, minimum: 1, maximum: 10 }
+    CartItem:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        book: { $ref: '#/components/schemas/Book' }
+        quantity: { type: integer }
+        lineTotal: { type: number }
+    Cart:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CartItem' } }
+        subtotal: { type: number }
+        shippingCost: { type: number }
+        total: { type: number }
+    Address:
+      type: object
+      required: [street, city, postalCode]
+      properties:
+        id: { type: integer, format: int64 }
+        street: { type: string, maxLength: 100 }
+        city: { type: string, maxLength: 50 }
+        postalCode: { type: string, example: 1234 AB }
+        country: { type: string, default: NL }
+    OrderRequest:
+      type: object
+      required: [paymentMethod]
+      properties:
+        addressId: { type: integer, format: int64, description: Bestaand adres }
+        address: { $ref: '#/components/schemas/Address' }
+        paymentMethod: { type: string, enum: [IDEAL, CREDITCARD, PAYPAL] }
+        discountCode: { type: string }
+    OrderStatus:
+      type: string
+      enum: [PLACED, SHIPPED, CANCELLED]
+    OrderItem:
+      type: object
+      properties:
+        bookId: { type: integer, format: int64 }
+        title: { type: string }
+        quantity: { type: integer }
+        unitPrice: { type: number }
+    Order:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        items: { type: array, items: { $ref: '#/components/schemas/OrderItem' } }
+        subtotal: { type: number }
+        discountAmount: { type: number }
+        shippingCost: { type: number }
+        vatAmount: { type: number }
+        totalAmount: { type: number }
+        paymentMethod: { type: string }
+        shippingAddress: { $ref: '#/components/schemas/Address' }
+        createdAt: { type: string, format: date-time }
+        cancelledAt: { type: string, format: date-time, nullable: true }
+    OrderPage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/Order' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }
