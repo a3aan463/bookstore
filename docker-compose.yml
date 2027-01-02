@@ -1,0 +1,86 @@
+# Lokale ontwikkelomgeving.
+#
+#   docker compose up -d                  -> alleen de infrastructuur (postgres + mailhog)
+#   docker compose --profile app up -d    -> ook backend, frontend en AI-service (zodra die er zijn)
+#
+# Kopieer eerst .env.example naar .env.
+
+name: bookstore
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: bookstore-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bookstore}
+      POSTGRES_USER: ${POSTGRES_USER:-bookstore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bookstore} -d ${POSTGRES_DB:-bookstore}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: bookstore-mailhog
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # web-UI en API
+
+  bookstore-backend:
+    build: ./backend
+    container_name: bookstore-backend
+    profiles: ["app"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-bookstore}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-bookstore}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      SPRING_MAIL_HOST: mailhog
+      SPRING_MAIL_PORT: 1025
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
+      APP_JWT_SECRET: ${JWT_SECRET:-change-me-change-me-change-me-change-me}
+      APP_CORS_ALLOWED_ORIGIN: http://localhost:4200
+      APP_AGENT_API_KEY: ${AGENT_API_KEY:-change-me}
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  bookstore-frontend:
+    build: ./frontend
+    container_name: bookstore-frontend
+    profiles: ["app"]
+    depends_on:
+      - bookstore-backend
+    environment:
+      API_BASE_URL: http://localhost:8080
+    ports:
+      - "4200:4200"
+
+  bookstore-ai:
+    build: ./ai-agents
+    container_name: bookstore-ai
+    profiles: ["app"]
+    depends_on:
+      - bookstore-backend
+    environment:
+      BACKEND_URL: http://bookstore-backend:8080
+      AGENT_API_KEY: ${AGENT_API_KEY:-change-me}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8001:8001"
+
+volumes:
+  postgres-data:
