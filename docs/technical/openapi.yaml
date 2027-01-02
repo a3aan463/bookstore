@@ -71,7 +71,7 @@ paths:
       summary: Boeken zoeken (US-002)
       security: []
       parameters:
-        - { name: q, in: query, schema: { type: string }, description: Titel, auteur of ISBN }
+        - { name: q, in: query, schema: { type: string }, description: "Titel, auteur of ISBN" }
         - { name: categoryId, in: query, schema: { type: integer, format: int64 } }
         - { name: minPrice, in: query, schema: { type: number } }
         - { name: maxPrice, in: query, schema: { type: number } }

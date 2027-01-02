@@ -1,0 +1,231 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "21"
+  NODE_VERSION: "20"
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # Bepaalt welke onderdelen al bestaan, zodat de pipeline ook in Fase 1 en 2 groen is.
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.d.outputs.backend }}
+      frontend: ${{ steps.d.outputs.frontend }}
+      api_tests: ${{ steps.d.outputs.api_tests }}
+      e2e_tests: ${{ steps.d.outputs.e2e_tests }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: d
+        run: |
+          [ -f backend/pom.xml ]  && echo "backend=true"   >> "$GITHUB_OUTPUT" || echo "backend=false"   >> "$GITHUB_OUTPUT"
+          [ -f frontend/package.json ] && echo "frontend=true" >> "$GITHUB_OUTPUT" || echo "frontend=false" >> "$GITHUB_OUTPUT"
+          [ -f tests/api/pom.xml ] && echo "api_tests=true"  >> "$GITHUB_OUTPUT" || echo "api_tests=false"  >> "$GITHUB_OUTPUT"
+          [ -f tests/e2e/pom.xml ] && echo "e2e_tests=true"  >> "$GITHUB_OUTPUT" || echo "e2e_tests=false"  >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  # Documentatie en traceability: draait altijd
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install openpyxl openapi-spec-validator pyyaml
+      - name: OpenAPI-contract valideren
+        run: openapi-spec-validator docs/technical/openapi.yaml
+      - name: Docker Compose valideren
+        run: |
+          cp .env.example .env
+          docker compose --profile app config -q
+      - name: Traceability controleren
+        run: python scripts/check_traceability.py
+
+  # Job 1: backend build en unit-/integratietests
+  backend:
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      - run: mvn -B -f backend/pom.xml verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-test-reports
+          path: |
+            backend/target/surefire-reports
+            backend/target/site/jacoco
+          if-no-files-found: ignore
+
+  # Job 2: frontend build, lint en unit-tests
+  frontend:
+    needs: detect
+    if: needs.detect.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run lint --if-present
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: npm test -- --watch=false --browsers=ChromeHeadless --code-coverage
+        working-directory: frontend
+
+  # Job 3: API-tests (REST Assured + Cucumber)
+  api-tests:
+    needs: detect
+    if: needs.detect.outputs.api_tests == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      - name: Omgeving starten
+        run: |
+          cp .env.example .env
+          docker compose --profile app up -d --build postgres mailhog bookstore-backend
+          timeout 180 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} bookstore-backend)" = "healthy" ]; do sleep 3; done'
+      - run: mvn -B -f tests/pom.xml -pl api -am verify
+        env:
+          BASE_URL: http://localhost:8080
+          MAILHOG_URL: http://localhost:8025
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allure-results-api
+          path: tests/api/target/allure-results
+          if-no-files-found: ignore
+      - if: failure()
+        run: docker compose logs --no-color bookstore-backend | tail -200
+
+  # Job 4: E2E-tests (Playwright + Cucumber)
+  e2e-tests:
+    needs: detect
+    if: needs.detect.outputs.e2e_tests == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      - name: Omgeving starten
+        run: |
+          cp .env.example .env
+          docker compose --profile app up -d --build postgres mailhog bookstore-backend bookstore-frontend
+          timeout 180 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} bookstore-backend)" = "healthy" ]; do sleep 3; done'
+          timeout 120 bash -c 'until curl -sf http://localhost:4200 >/dev/null; do sleep 3; done'
+      - name: Playwright-browsers installeren
+        run: mvn -B -f tests/pom.xml -pl e2e -am exec:java -e -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install --with-deps chromium"
+      - run: mvn -B -f tests/pom.xml -pl e2e -am verify
+        env:
+          BASE_URL: http://localhost:4200
+          API_URL: http://localhost:8080
+          MAILHOG_URL: http://localhost:8025
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allure-results-e2e
+          path: tests/e2e/target/allure-results
+          if-no-files-found: ignore
+      - if: failure()
+        run: docker compose logs --no-color | tail -300
+
+  # Job 5: Allure-rapport genereren en publiceren naar GitHub Pages
+  allure-report:
+    needs: [api-tests, e2e-tests]
+    if: always() && github.event_name == 'push' && (needs.api-tests.result == 'success' || needs.api-tests.result == 'failure' || needs.e2e-tests.result == 'success' || needs.e2e-tests.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: allure-results-*
+          path: allure-results
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - run: npx --yes allure-commandline@2.30.0 generate allure-results --clean -o allure-report
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: allure-report
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  # Job 6 (alleen main): Docker-images bouwen en naar GitHub Container Registry pushen
+  docker-images:
+    needs: [detect, backend, frontend]
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { dir: backend,   marker: pom.xml,          image: bookstore-backend }
+          - { dir: frontend,  marker: package.json,     image: bookstore-frontend }
+          - { dir: ai-agents, marker: requirements.txt, image: bookstore-ai }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bestaat dit onderdeel al?
+        id: exists
+        run: |
+          if [ -f "${{ matrix.dir }}/${{ matrix.marker }}" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/login-action@v3
+        if: steps.exists.outputs.ok == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        if: steps.exists.outputs.ok == 'true'
+        with:
+          context: ${{ matrix.dir }}
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:latest
+            ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ github.sha }}

@@ -1,0 +1,51 @@
+# ---- Algemeen ----
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.env
+!.env.example
+
+# ---- IDE ----
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# ---- Java / Maven ----
+target/
+*.class
+*.jar
+*.war
+!.mvn/wrapper/maven-wrapper.jar
+hs_err_pid*
+
+# ---- Node / Angular ----
+node_modules/
+frontend/dist/
+frontend/.angular/
+frontend/coverage/
+npm-debug.log*
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+ai-agents/.coverage
+
+# ---- Testresultaten en rapporten ----
+allure-results/
+allure-report/
+playwright-report/
+test-results/
+tests/**/target/
+tests/**/traces/
+tests/**/videos/
+tests/**/screenshots/
+
+# ---- Docker ----
+docker-compose.override.yml
